@@ -272,6 +272,7 @@ class StudentController {
       const paymentStatusPriority = { late: 4, almostOnTime: 3, pending: 2, onTime: 1 }
       const currentPaymentByStudent = new Map()
       const unpaidStatusByStudent = new Map()
+      const paymentAmountsByStudent = new Map()
       currentInstallments.forEach((installment) => {
         const allocations = allocationsByInstallment.get(installment._id.toString()) || []
         let paidAmount = 0
@@ -290,6 +291,10 @@ class StudentController {
           now,
         })
         const studentId = installment.student.toString()
+        const amounts = paymentAmountsByStudent.get(studentId) || { paid: 0, remaining: 0 }
+        amounts.paid += Math.min(paidAmount, installment.amount)
+        amounts.remaining += Math.max(0, installment.amount - paidAmount)
+        paymentAmountsByStudent.set(studentId, amounts)
         if (!isPaid && unpaidStatusByStudent.get(studentId) !== 'late') {
           unpaidStatusByStudent.set(studentId, payment.status)
         }
@@ -300,16 +305,21 @@ class StudentController {
           currentPaymentByStudent.set(studentId, { ...payment, dueDate: installment.dueDate, lastPaidAt })
         }
       })
-      const paymentSummary = { fullyPaid: 0, late: 0, pending: 0 }
-      for (const studentId of currentPaymentByStudent.keys()) {
-        paymentSummary[unpaidStatusByStudent.get(studentId) ?? 'fullyPaid'] += 1
+      const paymentSummary = { fullyPaid: 0, partiallyPaid: 0, unpaid: 0, pending: 0 }
+      const paymentStateByStudent = new Map()
+      for (const [studentId, amounts] of paymentAmountsByStudent) {
+        const state = amounts.remaining <= 0 ? 'fullyPaid' : amounts.paid > 0 ? 'partiallyPaid' : 'unpaid'
+        paymentStateByStudent.set(studentId, state)
+        paymentSummary[state] += 1
+        if (unpaidStatusByStudent.get(studentId) === 'pending') paymentSummary.pending += 1
       }
-      const paymentStatus = ['fullyPaid', 'late', 'pending'].includes(req.query.paymentStatus)
+      const paymentStatus = ['fullyPaid', 'partiallyPaid', 'unpaid', 'pending'].includes(req.query.paymentStatus)
         ? req.query.paymentStatus
         : null
       const filteredStudentIds = paymentStatus
-        ? matchingStudentIds.filter((id) => currentPaymentByStudent.has(id.toString())
-          && (unpaidStatusByStudent.get(id.toString()) ?? 'fullyPaid') === paymentStatus)
+        ? matchingStudentIds.filter((id) => paymentStatus === 'pending'
+          ? unpaidStatusByStudent.get(id.toString()) === 'pending'
+          : paymentStateByStudent.get(id.toString()) === paymentStatus)
         : matchingStudentIds
       if (paymentStatus) filter.$and = [...(filter.$and || []), { _id: { $in: filteredStudentIds } }]
       const total = filteredStudentIds.length

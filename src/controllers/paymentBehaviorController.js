@@ -68,7 +68,7 @@ class PaymentBehaviorController {
       const todayEnd = tashkentDayEnd(new Date())
       const contractIds = await StudentContract.distinct('_id', { status: { $ne: 'cancelled' } })
       const installments = await ContractInstallment.find({ contract: { $in: contractIds }, dueDate: { $lte: todayEnd } })
-        .populate({ path: 'student', select: 'fullName phone photo' })
+        .populate({ path: 'student', select: 'fullName phone parentPhone photo' })
         .populate({ path: 'contract', select: 'contractNumber room', populate: { path: 'room', select: 'roomNumber block floor' } })
         .sort({ dueDate: -1 })
       const usable = installments.filter((item) => item.student && item.contract?.room)
@@ -126,8 +126,8 @@ class PaymentBehaviorController {
       const room = String(req.query.room || '').trim()
       const status = String(req.query.status || 'all')
       const filtered = students.filter((row) => (!search || `${row.student.fullName} ${row.student.phone || ''} ${row.room.roomNumber} ${row.room.floor}`.toLowerCase().includes(search)) && (!floor || row.room.floor === floor) && (!room || row.room.id === room) && (status === 'all' || row.behavior === status))
-      const limit = 25
       const total = filtered.length
+      const limit = req.query.export === '1' ? Math.max(1, total) : 25
       const totalPages = Math.max(1, Math.ceil(total / limit))
       const page = Math.min(Math.max(1, Number.parseInt(req.query.page, 10) || 1), totalPages)
       return ApiResponse.ok(res, { summary: summarize(students), floors, rooms, studentResults: filtered.slice((page - 1) * limit, page * limit), pagination: { page, limit, total, totalPages } })

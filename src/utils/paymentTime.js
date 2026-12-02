@@ -34,6 +34,11 @@ export const tashkentDayStart = (value = new Date()) => new Date(tashkentDayEnd(
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
+export const paymentDayDifference = (dueDate, paidAt) => {
+  if (!dueDate || !paidAt || !Number.isFinite(new Date(dueDate).getTime()) || !Number.isFinite(new Date(paidAt).getTime())) return null
+  return (tashkentDayStart(paidAt) - tashkentDayStart(dueDate)) / DAY_MS
+}
+
 export const paymentTimingDetails = ({ dueDate, completedAt, isPaid, now = new Date() }) => {
   const dueEnd = tashkentDayEnd(dueDate)
   const onTimeEnd = new Date(dueEnd.getTime() + (3 * DAY_MS))

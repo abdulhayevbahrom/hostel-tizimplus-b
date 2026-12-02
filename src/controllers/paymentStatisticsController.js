@@ -3,7 +3,8 @@ import { ContractInstallment } from '../models/ContractInstallment.js'
 import { Payment } from '../models/Payment.js'
 import { StudentContract } from '../models/StudentContract.js'
 import { ApiResponse } from '../utils/response.js'
-import { paymentTimingStatus, periodKeyInTashkent } from '../utils/paymentTime.js'
+import { paymentDayDifference, paymentTimingStatus, periodKeyInTashkent } from '../utils/paymentTime.js'
+import { matchesPaymentDayFilter, parsePaymentDayFilter } from '../utils/paymentDayFilter.js'
 
 const summaryOf = (rows) => {
   const summary = rows.reduce((result, row) => {
@@ -92,11 +93,14 @@ class PaymentStatisticsController {
 
   list = async (req, res, next) => {
     try {
+      const metric = req.query.metric === 'timing' ? 'timing' : 'payment'
+      const dayFilter = parsePaymentDayFilter(req.query)
+      if (!dayFilter) return ApiResponse.badRequest(res, 'Kunlarni 0 yoki undan katta butun son bilan, oraliqni esa kichik kundan katta kunga kiriting')
       const now = new Date()
       const period = /^\d{4}-\d{2}$/.test(String(req.query.period || '')) ? String(req.query.period) : periodKeyInTashkent(now)
       const contractIds = await StudentContract.distinct('_id', { status: { $ne: 'cancelled' } })
       const installments = await ContractInstallment.find({ periodKey: period, contract: { $in: contractIds } })
-        .populate({ path: 'student', select: 'fullName phone photo' })
+        .populate({ path: 'student', select: 'fullName phone parentPhone photo' })
         .populate({ path: 'contract', select: 'contractNumber room', populate: { path: 'room', select: 'roomNumber block floor' } })
         .sort({ dueDate: 1 })
 
@@ -141,6 +145,7 @@ class PaymentStatisticsController {
           amount: item.amount,
           paidAmount,
           debtAmount: Math.max(0, item.amount - paidAmount),
+          overdueDays: Math.max(0, paymentDayDifference(item.dueDate, now) ?? 0),
           paymentStatus,
         }
       })
@@ -156,7 +161,6 @@ class PaymentStatisticsController {
       const search = String(req.query.search || '').trim().toLowerCase()
       const floor = String(req.query.floor || '').trim()
       const room = String(req.query.room || '').trim()
-      const metric = req.query.metric === 'timing' ? 'timing' : 'payment'
       const status = String(req.query.status || 'all')
       const filteredStudents = students.filter((row) => {
         const matchesSearch = !search || `${row.student?.fullName || ''} ${row.student?.phone || ''} ${row.room?.roomNumber || ''} ${row.room?.block || ''} ${row.room?.floor || ''}`.toLowerCase().includes(search)
@@ -164,10 +168,11 @@ class PaymentStatisticsController {
         const matchesStatus = status === 'all' || (metric === 'payment'
           ? (status === 'made' ? row.debtAmount <= 0 : status === 'notMade' ? row.debtAmount > 0 : true)
           : row.paymentStatus === status)
-        return matchesSearch && matchesLocation && matchesStatus
+        const matchesDelay = matchesPaymentDayFilter(row, dayFilter, now)
+        return matchesSearch && matchesLocation && matchesStatus && matchesDelay
       })
-      const limit = 25
       const total = filteredStudents.length
+      const limit = req.query.export === '1' ? Math.max(1, total) : 25
       const totalPages = Math.max(1, Math.ceil(total / limit))
       const page = Math.min(Math.max(1, Number.parseInt(req.query.page, 10) || 1), totalPages)
       const studentResults = filteredStudents.slice((page - 1) * limit, page * limit)

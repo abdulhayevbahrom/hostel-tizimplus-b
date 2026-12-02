@@ -113,7 +113,8 @@ test('monthly payment filters apply before pagination and combine with other fil
   })
   for (const [paymentStatus, page, expectedIds, total] of [
     ['fullyPaid', '2', ['25'], 26],
-    ['late', '1', ['26'], 1],
+    ['partiallyPaid', '1', ['26'], 1],
+    ['unpaid', '1', ['27'], 1],
     ['pending', '1', ['27'], 1],
     ['invalid', '2', ['25', '26', '27', '28'], 29],
   ]) {
@@ -124,12 +125,78 @@ test('monthly payment filters apply before pagination and combine with other fil
     }, (error) => { throw error })
     assert.deepEqual(response.students.map((student) => student.id), expectedIds)
     assert.equal(response.pagination.total, total)
+    assert.deepEqual(response.paymentSummary, { fullyPaid: 26, partiallyPaid: 1, unpaid: 1, pending: 1 })
     assert.deepEqual(receivedFilter._id.$in.map(String), expectedIds)
     for (const student of response.students) {
       const expectedDueDate = student.id === '28' ? null : student.id === '27' ? '2100-01-01' : '2000-01-01'
       assert.equal(student.currentPaymentDueDate, expectedDueDate)
       const expectedLastPaidAt = ['27', '28'].includes(student.id) ? null : student.id === '26' ? '2000-02-03' : '2000-02-01'
       assert.equal(student.currentPaymentLastPaidAt, expectedLastPaidAt)
+    }
+  }
+})
+
+test('partial and unpaid filters use monthly amounts regardless of lateness, including pagination and Excel export', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-15T07:00:00Z') })
+  const students = Array.from({ length: 59 }, (_, index) => ({
+    _id: String(index), id: String(index), toJSON() { return { id: this.id } },
+  }))
+  const partialIds = [...students.slice(0, 26).map((student) => student.id), '53', '55', '56']
+  const unpaidIds = [...students.slice(26, 52).map((student) => student.id), '54', '58']
+  const installments = students.filter((student) => student.id !== '57').map((student) => ({
+    _id: `bill-${student.id}`, student: student.id, amount: 100,
+    dueDate: ['53', '54'].includes(student.id) ? '2026-12-31' : '2026-12-01',
+  }))
+  for (const id of ['55', '56']) installments.push({ _id: `second-${id}`, student: id, amount: 100, dueDate: '2026-12-31' })
+  const paymentRows = [
+    { status: 'active', paymentDate: '2026-12-02', allocations: students.slice(0, 26).map((student) => ({ installment: `bill-${student.id}`, amount: 50 })) },
+    { status: 'active', paymentDate: '2026-11-30', allocations: [{ installment: 'bill-53', amount: 25 }] },
+    { status: 'active', paymentDate: '2026-12-14', allocations: [{ installment: 'bill-52', amount: 100 }] },
+    { status: 'active', paymentDate: '2026-12-02', allocations: [{ installment: 'bill-55', amount: 100 }, { installment: 'bill-56', amount: 200 }] },
+    { status: 'cancelled', cancelledAt: '2026-12-03', paymentDate: '2026-12-02', allocations: [{ installment: 'bill-26', amount: 100 }] },
+    { status: 'active', paymentDate: '2026-11-02', allocations: [{ installment: 'previous-month-58', amount: 100 }] },
+  ]
+  t.mock.method(Student, 'distinct', async (_, filter) => {
+    assert.equal(filter.studentStatus, 'green')
+    assert.deepEqual(filter.course, { $in: [1, 2] })
+    return students.map((student) => student.id)
+  })
+  t.mock.method(StudentContract, 'distinct', async (field) => field === '_id' ? ['financial-contract'] : [])
+  t.mock.method(StudentContract, 'find', () => queryResult([]))
+  t.mock.method(ContractInstallment, 'find', (filter) => {
+    assert.equal(filter.periodKey, '2026-12')
+    assert.deepEqual(filter.contract, { $in: ['financial-contract'] })
+    assert.deepEqual(filter.amount, { $gt: 0 })
+    return queryResult(installments)
+  })
+  t.mock.method(Payment, 'find', (filter) => {
+    assert.equal(filter.status, 'active')
+    assert.equal(filter.cancelledAt, null)
+    const targetIds = filter['allocations.installment'].$in
+    assert.ok(!targetIds.includes('previous-month-58'))
+    return queryResult(paymentRows.filter((payment) => payment.status === filter.status && !payment.cancelledAt
+      && payment.allocations.some((allocation) => targetIds.includes(allocation.installment))))
+  })
+  t.mock.method(Student, 'aggregate', async (pipeline) => {
+    const ids = pipeline[0].$match._id.$in
+    const offset = pipeline.find((stage) => stage.$skip !== undefined).$skip
+    const limit = pipeline.find((stage) => stage.$limit).$limit
+    return ids.slice(offset, offset + limit).map((id) => ({ _id: id }))
+  })
+  t.mock.method(Student, 'find', (filter) => queryResult(students.filter((student) => filter._id.$in.includes(student.id))))
+  for (const [paymentStatus, expectedIds] of [
+    ['partiallyPaid', partialIds], ['unpaid', unpaidIds], ['fullyPaid', ['52']], ['pending', ['53', '54', '55', '56']],
+  ]) {
+    for (const query of [{ page: '1' }, { page: '2' }, { export: '1', page: '3' }]) {
+      let result
+      await studentController.list({ query: { ...query, paymentStatus, period: '2026-12', studentStatus: 'green', course: '1,2' } }, {
+        status(code) { assert.equal(code, 200); return this }, json(body) { result = body.data },
+      }, (error) => { throw error })
+      const page = Math.min(Number(query.page), Math.ceil(expectedIds.length / 25))
+      const expectedPageIds = query.export ? expectedIds : expectedIds.slice((page - 1) * 25, page * 25)
+      assert.deepEqual(result.students.map((student) => student.id), expectedPageIds)
+      assert.equal(result.pagination.total, expectedIds.length)
+      assert.deepEqual(result.paymentSummary, { fullyPaid: 1, partiallyPaid: 29, unpaid: 28, pending: 4 })
     }
   }
 })
